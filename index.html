@@ -210,7 +210,7 @@
 </div>
 
 <div class="dock">
-  <p class="hint">挥动手掌，让树散成星尘 · 再张开手，它自己聚回来</p>
+  <p class="hint">双指捏住照片，它会拉到中间变大 · 再点一下收回 · 挥手整树散成星尘</p>
   <div class="btns">
     <button id="photoBtn">放入照片 <b id="cnt">0/16</b></button>
     <button id="camBtn">开启手势</button>
@@ -1057,7 +1057,7 @@
   var cam = {
     on: false, stream: null, video: null, ctx: null, canvas: null,
     prev: null, mask: null, gw: 48, gh: 36,
-    energy: 0, last: 0, lastBurst: 0, cx: 0, cy: 0, pulse: 0
+    energy: 0, last: 0, lastBurst: 0, cx: 0, cy: 0, pulse: 0, calm: 0
   };
 
   function initCam() {
@@ -1184,7 +1184,20 @@
         cam.lastBurst = now;
         scatter(360 + Math.min(1, cam.energy / 0.1) * 520);
         if (cam.cx > 0 && cam.cy > 0) firework(cam.cx, cam.cy);
+        // 挥手时顺手把一张照片"拉"到中间放大
+        if (spot.idx < 0 || spot.endT) {
+          var sp = pickPhoto();
+          if (sp >= 0) openSpot(sp, true, now);
+        }
       }
+
+      // 手停下来一会儿，就把放大卡收回去
+      if (cam.energy < 0.008) {
+        if (!cam.calm) cam.calm = now;
+      } else {
+        cam.calm = 0;
+      }
+      if (cam.calm && now - cam.calm > 1100 && spot.manual && !spot.endT) closeSpot(now);
 
       camPush();
 
@@ -1234,57 +1247,122 @@
     ctx.globalCompositeOperation = 'source-over';
   }
 
-  /* ---------- 中央放大卡（参考视频里会有一张照片被放大悬在树前） ---------- */
-  var spot = { idx: -1, t0: 0, next: 0, life: 4.8 };
+  /* ---------- 中央放大卡：可以"拉出来"看，再收回 ---------- */
+  var spot = { idx: -1, t0: 0, endT: 0, next: 0, manual: false, scale: 1 };
+
+  function pickPhoto() {
+    var n = 0, pick = -1;
+    for (var i = 0; i < photos.length; i++) {
+      if (photos[i]) { n++; if (pick < 0 || Math.random() < 1 / n) pick = i; }
+    }
+    return pick;
+  }
+
+  function openSpot(idx, manual, now) {
+    if (idx < 0 || !photos[idx]) return false;
+    if (spot.idx !== idx) spot.scale = 1;
+    spot.idx = idx;
+    spot.t0 = now || performance.now();
+    spot.endT = 0;
+    spot.manual = !!manual;
+    spot.next = 0;
+    return true;
+  }
+
+  function closeSpot(now) {
+    if (spot.idx < 0 || spot.endT) return;
+    spot.endT = now || performance.now();
+  }
+
+  function resetSpot(now) {
+    spot.idx = -1;
+    spot.endT = 0;
+    spot.manual = false;
+    spot.next = now + 11000;
+  }
 
   function updateSpot(now) {
     if (spot.idx < 0) {
       if (!spot.next) spot.next = now + 9000;
       if (now > spot.next) {
-        var n = 0, pick = -1;
-        for (var i = 0; i < photos.length; i++) {
-          if (photos[i]) { n++; if (pick < 0 || Math.random() < 1 / n) pick = i; }
-        }
-        if (pick >= 0) { spot.idx = pick; spot.t0 = now; }
+        var pick = pickPhoto();
+        if (pick >= 0) openSpot(pick, false, now);
         else spot.next = now + 4000;
       }
       return;
     }
-    if (now - spot.t0 > spot.life * 1000) {
-      spot.idx = -1;
-      spot.next = now + 9500;
-    }
+    // 自动展示的卡，过几秒自己收回
+    if (!spot.manual && !spot.endT && now - spot.t0 > 4800) spot.endT = spot.t0 + 4800;
+    if (spot.endT && now - spot.endT > 720) resetSpot(now);
+  }
+
+  function spotProgress(now) {
+    var p = clamp((now - spot.t0) / 720, 0, 1);
+    if (spot.endT) p = Math.min(p, 1 - clamp((now - spot.endT) / 720, 0, 1));
+    return clamp(p, 0, 1);
+  }
+
+  function spotGeom(now) {
+    var p = spotProgress(now);
+    var ease = p * p * (3 - 2 * p);
+    var size = Math.min(V.w, V.h) * (0.185 + (spot.manual ? 0.16 : 0.105) * ease) * (spot.scale || 1);
+    size = Math.min(size, Math.min(V.w, V.h) * 0.56);
+    return { p: ease, size: size, cx: V.cx, cy: V.h * 0.5 };
   }
 
   function drawSpot(now) {
     if (spot.idx < 0) return;
-    var img = photos[spot.idx];
-    if (!img) return;
+    var g0 = spotGeom(now);
+    if (g0.p <= 0.001) return;
+    var size = g0.size, cx = g0.cx, cy = g0.cy;
     var e = (now - spot.t0) / 1000;
-    var p = e < 0.7 ? e / 0.7 : (e > spot.life - 0.9 ? Math.max(0, (spot.life - e) / 0.9) : 1);
-    p = clamp(p, 0, 1);
-    var ease = p * p * (3 - 2 * p);
-    var size = Math.min(V.w, V.h) * (0.185 + 0.105 * ease);
-    var cx = V.cx, cy = V.h * 0.5;
 
     ctx.globalCompositeOperation = 'lighter';
     var gs = size * 2.4;
-    ctx.globalAlpha = 0.16 * ease;
+    ctx.globalAlpha = 0.16 * g0.p;
     ctx.drawImage(SP_GOLD, cx - gs * 0.5, cy - gs * 0.5, gs, gs);
     ctx.globalCompositeOperation = 'source-over';
 
-    ctx.globalAlpha = ease;
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(0.012 * Math.sin(e * 1.1));
     var spr = spotSpr[spot.idx];
     if (!spr) {
       if (!photoSrc[spot.idx]) return;
       spr = spotSpr[spot.idx] = makeCard(photoSrc[spot.idx], spot.idx, 660);
     }
+
+    ctx.globalAlpha = g0.p;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(0.014 * Math.sin(e * 1.1));
     ctx.drawImage(spr, -size * 0.5, -size * 0.5, size, size);
     ctx.restore();
     ctx.globalAlpha = 1;
+  }
+
+  // 点在大卡范围内就是"收回"
+  function spotHit(x, y, now) {
+    if (spot.idx < 0) return false;
+    var g0 = spotGeom(now);
+    if (g0.p < 0.35) return false;
+    var half = g0.size * 0.5 + 6;
+    return Math.abs(x - g0.cx) < half && Math.abs(y - g0.cy) < half;
+  }
+
+  // 点在树上的照片卡上 → 返回那张卡的序号
+  function hitCard(x, y, pad) {
+    pad = pad == null ? 12 : pad;
+    var best = -1, bd = 1e9;
+    for (var i = 0; i < T.all.length; i++) {
+      var it = T.all[i];
+      if (it.kind !== 'c' || !it.spr) continue;
+      var sx = V.cx + (it._sx - V.cx) * V.zoom;
+      var sy = V.pivotY + (it._sy - V.pivotY) * V.zoom;
+      var half = it.s * it._p * V.zoom * 0.5 + pad;
+      if (Math.abs(x - sx) < half && Math.abs(y - sy) < half) {
+        var d = Math.abs(x - sx) + Math.abs(y - sy);
+        if (d < bd) { bd = d; best = it.idx; }
+      }
+    }
+    return best;
   }
 
   /* ---------- 主循环 ---------- */
@@ -1330,7 +1408,7 @@
   /* ---------- 手势 ---------- */
   var ptrs = {};
   var dragging = false, moved = 0, longPress = false, wasPinch = false;
-  var pressTimer = null, pinch0 = 0, zoom0 = 1;
+  var pressTimer = null, pinch0 = 0, zoom0 = 1, pinchCard = -1, pinchScale0 = 1, pinchMid = null;
   var lastTap = 0, tapX = 0, tapY = 0, velDX = 0;
 
   function pinchDist() {
@@ -1338,6 +1416,13 @@
     if (ids.length < 2) return 0;
     var a = ptrs[ids[0]], b = ptrs[ids[1]];
     return Math.hypot(a.x - b.x, a.y - b.y);
+  }
+
+  function pinchMidPoint() {
+    var ids = Object.keys(ptrs);
+    if (ids.length < 2) return null;
+    var a = ptrs[ids[0]], b = ptrs[ids[1]];
+    return { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
   }
 
   cvs.addEventListener('pointerdown', function (e) {
@@ -1361,6 +1446,20 @@
       wasPinch = true;
       pinch0 = pinchDist();
       zoom0 = zoomT;
+
+      // 捏在两指中间的照片上（或照片附近） → 放大这张照片，而不是缩放整个场景
+      pinchMid = pinchMidPoint();
+      var tidx = pinchMid ? hitCard(pinchMid.x, pinchMid.y, 110) : -1;
+      if (tidx < 0 && spot.idx >= 0 && spotHit(pinchMid.x, pinchMid.y, performance.now())) tidx = spot.idx;
+      if (tidx >= 0) {
+        if (spot.idx !== tidx || spot.endT) openSpot(tidx, true);
+        pinchCard = tidx;
+        pinchScale0 = spot.scale || 1;
+        dragging = false;
+        tip('捏住照片可以放大 · 松手后保持这个大小');
+      } else {
+        pinchCard = -1;
+      }
     }
   });
 
@@ -1372,7 +1471,12 @@
 
     if (Object.keys(ptrs).length >= 2) {
       var d = pinchDist();
-      if (pinch0 > 0 && d > 0) zoomT = clamp(zoom0 * (d / pinch0), 0.5, 2.2);
+      if (pinchCard >= 0) {
+        // 只放大照片卡，场景保持不动
+        if (pinch0 > 0 && d > 0) spot.scale = clamp(pinchScale0 * (d / pinch0), 0.85, 2.4);
+      } else if (pinch0 > 0 && d > 0) {
+        zoomT = clamp(zoom0 * (d / pinch0), 0.5, 2.2);
+      }
       return;
     }
     if (!dragging) return;
@@ -1399,6 +1503,16 @@
     if (Object.keys(ptrs).length > 0) {
       pinch0 = pinchDist();
       zoom0 = zoomT;
+      pinchCard = -1;
+      return;
+    }
+
+    if (pinchCard >= 0) {
+      // 捏合结束：照片保持当前大小
+      pinchCard = -1;
+      dragging = false;
+      moved = 0;
+      wasPinch = false;
       return;
     }
 
@@ -1412,10 +1526,24 @@
         tip('双击散开 · 松手就自己聚拢');
         lastTap = 0;
       } else {
-        firework(e.clientX, e.clientY);
-        lastTap = nowMs;
-        tapX = e.clientX;
-        tapY = e.clientY;
+        // 单击：先判断是不是点在放大卡上（收回），再看是点在哪张照片上（拉出来）
+        if (spotHit(e.clientX, e.clientY, performance.now())) {
+          closeSpot();
+          lastTap = 0;
+          tip('照片收回');
+        } else {
+          var cardIdx = hitCard(e.clientX, e.clientY);
+          if (cardIdx >= 0 && cardIdx !== spot.idx) {
+            openSpot(cardIdx, true);
+            firework(e.clientX, e.clientY);
+            lastTap = 0;
+          } else {
+            firework(e.clientX, e.clientY);
+            lastTap = nowMs;
+            tapX = e.clientX;
+            tapY = e.clientY;
+          }
+        }
       }
     } else if (dragging && Math.abs(velDX) > 0) {
       momentum = clamp(velDX * 0.05, -2.2, 2.2);
