@@ -1079,14 +1079,25 @@
   function toggleCam() {
     if (cam.on) { stopCam(); return; }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      tip('当前浏览器不支持调用摄像头');
+      tip('当前浏览器不支持调用摄像头，换 Chrome / Edge / Safari 打开这个链接');
       return;
     }
     camBtn.textContent = '正在请求摄像头…';
-    navigator.mediaDevices.getUserMedia({
+    var req = navigator.mediaDevices.getUserMedia({
       video: { width: 320, height: 240, facingMode: 'user' },
       audio: false
-    }).then(function (stream) {
+    });
+
+    // 权限弹窗一直不出现时给个提示，避免按钮卡住
+    var guard = setTimeout(function () {
+      if (!cam.on && camBtn.textContent === '正在请求摄像头…') {
+        camBtn.textContent = '开启手势';
+        tip('没有收到摄像头授权，看看浏览器是否拦截了弹窗');
+      }
+    }, 9000);
+
+    req.then(function (stream) {
+      clearTimeout(guard);
       cam.stream = stream;
       cam.video.srcObject = stream;
       return cam.video.play();
@@ -1097,10 +1108,13 @@
       camBtn.classList.add('on');
       tip('对着镜头挥手，树散成星尘，手停下再聚回来');
     }).catch(function (err) {
+      clearTimeout(guard);
       camBtn.textContent = '开启手势';
       var msg = '无法访问摄像头';
-      if (err && err.name === 'NotAllowedError') msg = '摄像头权限被拒绝，请在地址栏重新允许';
-      else if (err && err.name === 'NotFoundError') msg = '没有找到可用的摄像头';
+      if (err && err.name === 'NotAllowedError') msg = '摄像头被拒绝：点地址栏左侧的摄像头图标，改成"允许"后刷新';
+      else if (err && err.name === 'NotFoundError' || err && err.name === 'DevicesNotFoundError') msg = '没检测到摄像头，插上摄像头或用手机打开';
+      else if (err && err.name === 'NotReadableError') msg = '摄像头被其它程序占用，先关掉会议软件再试';
+      else if (err && err.name === 'SecurityError') msg = '当前环境不允许调用摄像头，请用 https 链接打开';
       tip(msg);
     });
   }
@@ -1116,6 +1130,8 @@
     camBtn.classList.remove('on');
     tip('手势已关闭');
   }
+
+  camBtn.addEventListener('click', toggleCam);
 
   function camTick(now) {
     if (!cam.on || !cam.video || cam.video.readyState < 2) return;
